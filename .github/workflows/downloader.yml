@@ -1,0 +1,57 @@
+name: Cinema TV direct download for Downloader
+on:
+  release:
+    types: [published, released]
+  push:
+    branches: [main]
+    paths: ['.github/workflows/downloader.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cinema-direct-download
+  cancel-in-progress: false
+
+jobs:
+  download:
+    if: github.repository == 'kaydo7k/Cinema-TV-Releases.' && (github.event_name != 'release' || !github.event.release.prerelease)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Mirror the verified public APK under a version-independent name
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          latest() { gh api "repos/$GH_REPO/releases/latest"; }
+          latest > release.json
+          tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' release.json)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=${tag#v}
+          source="cinema-tv-$version-all-screens.apk"
+          alias_name=cinema-tv.apk
+          hash=$(jq -er --arg name "$source" '.assets[] | select(.name == $name and .state == "uploaded") | .digest | sub("^sha256:";"")' release.json)
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
+          public="https://github.com/$GH_REPO/releases"
+          fetch() { curl --proto '=https' -fsSL --retry 5 --retry-all-errors --max-time 90 "$1" -o "$2"; }
+          fetch "$public/download/$tag/cinema-update.json" update.json
+          size=$(jq -er --arg v "$version" --arg sha "$hash" 'select(.version == $v and .sha256 == $sha) | .size' update.json)
+          [[ "$size" =~ ^[1-9][0-9]*$ ]]
+          verify() {
+            [[ "$(stat -c %s "$1")" == "$size" ]]
+            printf '%s  %s\n' "$hash" "$1" | sha256sum -c -
+          }
+          if ! jq -e --arg name "$alias_name" 'any(.assets[]; .name == $name)' release.json >/dev/null; then
+            fetch "$public/download/$tag/$source" "$alias_name"
+            verify "$alias_name"
+            [[ "$(latest | jq -r .tag_name)" == "$tag" ]]
+            gh release upload "$tag" "$alias_name"
+          fi
+          fetch "$public/latest/download/$alias_name" public.apk
+          verify public.apk
+          echo "Downloader verified $tag $size $hash"
